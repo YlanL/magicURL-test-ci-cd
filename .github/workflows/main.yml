@@ -1,65 +1,62 @@
 name: CI                          # nom affiché dans l'onglet Actions
 
-on:                               # QUAND
+on:                               # QUAND le pipeline se lance
   push:
-    branches: [main]
+    branches: [main, dev]         # chaque push sur main ou dev
   pull_request:
-    branches: [main]
+    branches: [main, dev]         # chaque PR vers main OU vers dev (dev-xxx -> dev)
+
+# Si on repousse sur la même PR, on annule l'exécution précédente devenue inutile
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
-    name: tests unitaires et couverture du code
+    name: tests unitaires et couverture du code   # nom du check exigé par les rulesets
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
-          
-      - name: npm ci
-        run: echo "- ${{ github.event_name }} (package-lock.json)" | npm ci
 
-      - name: npm run test:coverage
-        run: echo "- ${{ github.event_name }} - " | npm run test:coverage
+      - name: Installation reproductible (package-lock.json)
+        run: npm ci
 
-      - name: npm run test
-        run: echo "- ${{ github.event_name }} - " | npm run test
-      
+      - name: Tests + couverture
+        run: npm run test:coverage
+
   build:
     name: build et publication de l'image
     runs-on: ubuntu-latest
-    needs: test
+    needs: test                   # ne démarre que si les tests sont verts
     permissions:
       contents: read
       packages: write
+    env:
+      # on ne publie l'image que pour un push sur main (code validé et fusionné)
+      PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@v4
 
-      #Merci claude car bon 
-      - name: Nom de limage en minuscules
+      - name: Nom de l'image en minuscules
         run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
 
-        
+      - name: Build de l'image (vérifie que le Dockerfile fonctionne)
+        run: docker build -t "$IMAGE:latest" -t "$IMAGE:${{ github.sha }}" .
+
       - uses: docker/login-action@v3
-        if: github.event_name == 'push'
+        if: env.PUBLISH == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - run: echo "- ${{ github.actor }} - build en cours "
-      #- run: docker build -t ghcr.io/${{ github.repository }}:latest .
-      - run: docker build -t "$IMAGE:latest" -t "$IMAGE:${{ github.sha }}" .
-
-
-      - run: echo "- ${{ github.actor }} - push en cours "
-        if: github.event_name == 'push'
-      #- run: docker push ghcr.io/${{ github.repository }}:latest
-      
-      - run: docker push "$IMAGE:latest" #psuh avec le tag latest
-        if: github.event_name == 'push'
-        
-      - run: docker push "$IMAGE:${{ github.sha }}" #mais push aussi avec un tag unique car sinon on écrase le latest a chaque fois et on versionne mal
-        if: github.event_name == 'push'
-
+      - name: Publication sur GHCR (latest + tag unique du commit)
+        if: env.PUBLISH == 'true'
+        run: |
+          docker push "$IMAGE:latest"
+          docker push "$IMAGE:${{ github.sha }}"
